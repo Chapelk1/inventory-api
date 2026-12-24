@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] Before the feature work, the test helpers that other test files need (application setup, registering an Employee) are shared, and the existing tests still pass.
 - [ ] `POST /products` returns 201 with `id`, `name`, `sku`, `unit` and a `stock` of 0. A Stock sent by the client is ignored.
