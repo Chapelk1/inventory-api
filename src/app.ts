@@ -4,6 +4,7 @@ import express, {
   type RequestHandler,
 } from "express";
 import { ApiError } from "./api-error.ts";
+import { createAuthentication } from "./authenticate.ts";
 import type { Database } from "./db.ts";
 import { jsonBody } from "./json-body.ts";
 import { createRegisterHandler } from "./register.ts";
@@ -41,10 +42,17 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
 export function createApp({ db, cookieSecure }: AppOptions): Express {
   const app = express();
 
+  // Public routes. Every other route belongs below the authentication check.
   app.get("/health", (_req, res) => {
     res.json({ status: "ok" });
   });
   app.post("/register", jsonBody, createRegisterHandler(db, cookieSecure));
+
+  app.use(createAuthentication(db));
+
+  app.get("/me", (_req, res) => {
+    res.json(res.locals.employee);
+  });
 
   app.use(notFoundHandler);
   app.use(errorHandler);

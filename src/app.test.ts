@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import express from "express";
+import { eq } from "drizzle-orm";
+import express, { type Express } from "express";
 import request from "supertest";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { createApp, errorHandler } from "./app.ts";
@@ -34,6 +35,22 @@ function sessionToken(response: request.Response): string {
   return match[1];
 }
 
+/** Registers an Employee and returns the Cookie header of their Session. */
+async function register(
+  app: Express,
+  email = credentials.email,
+): Promise<string> {
+  const response = await request(app)
+    .post("/register")
+    .send({ ...credentials, email });
+
+  return `session=${sessionToken(response)}`;
+}
+
+const unauthenticated = {
+  error: { code: "UNAUTHENTICATED", message: expect.any(String) },
+};
+
 test("GET /health reports that the server is running", async () => {
   const { app } = setUp();
 
@@ -43,10 +60,11 @@ test("GET /health reports that the server is running", async () => {
   expect(response.body).toEqual({ status: "ok" });
 });
 
-test("an unknown path returns a JSON 404 error", async () => {
+test("an unknown path returns a JSON 404 error with a valid Session", async () => {
   const { app } = setUp();
+  const cookie = await register(app);
 
-  const response = await request(app).get("/missing");
+  const response = await request(app).get("/missing").set("Cookie", cookie);
 
   expect(response.status).toBe(404);
   expect(response.body).toEqual({
@@ -274,4 +292,160 @@ test("of two simultaneous registrations with one email only one succeeds", async
   ]);
 
   expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+});
+
+test("GET /me returns the current Employee", async () => {
+  const { app } = setUp();
+  await register(app);
+  const cookie = await register(app, "bob@example.com");
+
+  const response = await request(app).get("/me").set("Cookie", cookie);
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ id: 2, email: "bob@example.com" });
+});
+
+test("the session cookie is found among other cookies", async () => {
+  const { app } = setUp();
+  const cookie = await register(app);
+
+  const response = await request(app)
+    .get("/me")
+    .set("Cookie", `theme=dark; my_session=other; ${cookie}; lang=uk`);
+
+  expect(response.status).toBe(200);
+});
+
+test.each([
+  ["no cookie", "/me", undefined],
+  ["an unrelated cookie", "/me", "theme=dark"],
+  ["an empty session cookie", "/me", "session="],
+  ["an unknown Session", "/me", "session=unknown"],
+  ["no cookie", "/missing", undefined],
+  ["an unknown Session", "/missing", "session=unknown"],
+])(
+  "a request with %s to %s is unauthenticated",
+  async (_description, path, cookie) => {
+    const { app } = setUp();
+    await register(app);
+
+    const response = await request(app)
+      .get(path)
+      .set(cookie === undefined ? {} : { Cookie: cookie });
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual(unauthenticated);
+  },
+);
+
+test("public routes work with an invalid session cookie", async () => {
+  const { app } = setUp();
+
+  const health = await request(app)
+    .get("/health")
+    .set("Cookie", "session=unknown");
+  const registration = await request(app)
+    .post("/register")
+    .set("Cookie", "session=unknown")
+    .send(credentials);
+
+  expect(health.status).toBe(200);
+  expect(registration.status).toBe(201);
+});
+
+test("authentication runs before the body of a protected request is parsed", async () => {
+  const { app } = setUp();
+
+  const response = await request(app)
+    .post("/me")
+    .type("json")
+    .send('{"email": ');
+
+  expect(response.status).toBe(401);
+  expect(response.body).toEqual(unauthenticated);
+});
+
+test("deleting a Session ends access on the next request", async () => {
+  const { app, db } = setUp();
+  const cookie = await register(app);
+  const before = await request(app).get("/me").set("Cookie", cookie);
+
+  db.delete(sessions).run();
+  const after = await request(app).get("/me").set("Cookie", cookie);
+
+  expect(before.status).toBe(200);
+  expect(after.status).toBe(401);
+  expect(after.body).toEqual(unauthenticated);
+});
+
+test("a Session ends after seven days in spite of activity", async () => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-01-01T00:00:00.000Z"),
+  });
+  const { app } = setUp();
+  const cookie = await register(app);
+  const getMe = () => request(app).get("/me").set("Cookie", cookie);
+
+  vi.setSystemTime(new Date("2026-01-05T00:00:00.000Z"));
+  const midway = await getMe();
+  vi.setSystemTime(new Date("2026-01-07T23:59:59.999Z"));
+  const justBefore = await getMe();
+  vi.setSystemTime(new Date("2026-01-08T00:00:00.001Z"));
+  const justAfter = await getMe();
+
+  expect(midway.status).toBe(200);
+  expect(justBefore.status).toBe(200);
+  expect(justAfter.status).toBe(401);
+  expect(justAfter.body).toEqual(unauthenticated);
+});
+
+test("deleting an Employee ends all their Sessions even without a cascade", async () => {
+  const { app, db } = setUp();
+  const first = await register(app);
+  const bob = await register(app, "bob@example.com");
+  // A second Session of the same Employee, on another device.
+  const second = "session=second-device";
+  db.insert(sessions)
+    .values({
+      tokenHash: createHash("sha256").update("second-device").digest("hex"),
+      employeeId: 1,
+      expiresAt: new Date(Date.now() + 60_000),
+    })
+    .run();
+  const statuses = async () => {
+    const responses = [];
+    for (const cookie of [first, second, bob]) {
+      responses.push(await request(app).get("/me").set("Cookie", cookie));
+    }
+    return responses.map(({ status }) => status);
+  };
+  const before = await statuses();
+
+  // An external SQLite tool may have foreign keys off.
+  db.$client.pragma("foreign_keys = OFF");
+  db.delete(employees).where(eq(employees.id, 1)).run();
+  const after = await statuses();
+
+  expect(db.select().from(sessions).all()).toHaveLength(3);
+  expect(before).toEqual([200, 200, 200]);
+  expect(after).toEqual([401, 401, 200]);
+});
+
+test("creating a Session deletes the expired Sessions and keeps the valid ones", async () => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-01-01T00:00:00.000Z"),
+  });
+  const { app, db } = setUp();
+  await register(app, "ann@example.com");
+  await register(app, "bob@example.com");
+  vi.setSystemTime(new Date("2026-01-05T00:00:00.000Z"));
+  await register(app, "cat@example.com");
+
+  vi.setSystemTime(new Date("2026-01-08T00:00:00.001Z"));
+  await register(app, "dan@example.com");
+
+  const remaining = db.select().from(sessions).all();
+  expect(remaining.map(({ employeeId }) => employeeId).sort()).toEqual([3, 4]);
 });
