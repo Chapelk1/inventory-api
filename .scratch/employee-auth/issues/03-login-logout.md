@@ -4,7 +4,7 @@
 
 **Blocked by:** 02: Require a Session by default
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] Valid login returns 200 with only the Employee's `id` and `email`, and sets a session cookie with the same attributes as registration. The new Session works with `GET /me`.
 - [ ] `POST /login` works without a Session.
