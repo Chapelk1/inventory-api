@@ -1,8 +1,9 @@
+import SqliteClient from "better-sqlite3";
 import { asc, eq } from "drizzle-orm";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ApiError, validationError } from "./api-error.ts";
 import type { Database } from "./db.ts";
-import { products, UNITS } from "./schema.ts";
+import { movements, products, UNITS } from "./schema.ts";
 
 const MAX_NAME_LENGTH = 200;
 const MAX_SKU_LENGTH = 64;
@@ -30,7 +31,7 @@ export function createCreateProductHandler(db: Database): RequestHandler {
       .returning(productFields)
       .get();
     if (!product) {
-      throw new ApiError(409, "SKU_TAKEN", "Another product has this SKU");
+      throw skuTaken();
     }
 
     res.status(201).json(product);
@@ -68,6 +69,63 @@ export function createGetProductHandler(
   };
 }
 
+export function createEditProductHandler(
+  db: Database,
+): RequestHandler<{ id: string }> {
+  return (req, res) => {
+    const id = parseProductId(req.params.id);
+    const changes = parseProductChanges(req.body);
+
+    const product = db.transaction((tx) => {
+      // The transaction is synchronous, so no other request can record the
+      // first Movement between this check and the update.
+      const current = tx
+        .select({ unit: products.unit })
+        .from(products)
+        .where(eq(products.id, id))
+        .get();
+      if (!current) {
+        throw productNotFound();
+      }
+      if (changes.unit !== undefined && changes.unit !== current.unit) {
+        const movement = tx
+          .select({ id: movements.id })
+          .from(movements)
+          .where(eq(movements.productId, id))
+          .limit(1)
+          .get();
+        if (movement) {
+          throw new ApiError(
+            409,
+            "UNIT_LOCKED",
+            "The unit cannot change after the first movement",
+          );
+        }
+      }
+
+      try {
+        return tx
+          .update(products)
+          .set(changes)
+          .where(eq(products.id, id))
+          .returning(productFields)
+          .get();
+      } catch (error) {
+        // The SKU is the only unique field that an edit can change.
+        if (
+          error instanceof SqliteClient.SqliteError &&
+          error.code === "SQLITE_CONSTRAINT_UNIQUE"
+        ) {
+          throw skuTaken();
+        }
+        throw error;
+      }
+    });
+
+    res.json(product);
+  };
+}
+
 /** Reports a path that Express cannot decode, such as /products/%ZZ, as an unknown Product. */
 export const undecodableProductIdHandler: ErrorRequestHandler = (
   error,
@@ -91,16 +149,43 @@ export function productNotFound(): ApiError {
   return new ApiError(404, "PRODUCT_NOT_FOUND", "Product not found");
 }
 
+function skuTaken(): ApiError {
+  return new ApiError(409, "SKU_TAKEN", "Another product has this SKU");
+}
+
 function parseProduct(body: unknown) {
   // The body is undefined when the request has none or it is not JSON.
   const { name, sku, unit } = (body ?? {}) as Record<string, unknown>;
 
   return {
-    name: parseText("name", name, MAX_NAME_LENGTH),
-    // SQLite upper-cases only ASCII letters, so it is done here.
-    sku: parseText("sku", sku, MAX_SKU_LENGTH).toUpperCase(),
+    name: parseName(name),
+    sku: parseSku(sku),
     unit: parseUnit(unit),
   };
+}
+
+/** Reads the fields to change. A field that is not sent is undefined. */
+function parseProductChanges(body: unknown) {
+  // The body is undefined when the request has none or it is not JSON.
+  const { name, sku, unit } = (body ?? {}) as Record<string, unknown>;
+  if (name === undefined && sku === undefined && unit === undefined) {
+    throw validationError("At least one of name, sku and unit is required");
+  }
+
+  return {
+    name: name === undefined ? undefined : parseName(name),
+    sku: sku === undefined ? undefined : parseSku(sku),
+    unit: unit === undefined ? undefined : parseUnit(unit),
+  };
+}
+
+function parseName(value: unknown): string {
+  return parseText("name", value, MAX_NAME_LENGTH);
+}
+
+function parseSku(value: unknown): string {
+  // SQLite upper-cases only ASCII letters, so it is done here.
+  return parseText("sku", value, MAX_SKU_LENGTH).toUpperCase();
 }
 
 function parseText(field: string, value: unknown, maxLength: number): string {

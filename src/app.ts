@@ -15,6 +15,7 @@ import {
 } from "./movements.ts";
 import {
   createCreateProductHandler,
+  createEditProductHandler,
   createGetProductHandler,
   createListProductsHandler,
   undecodableProductIdHandler,
@@ -72,6 +73,7 @@ export function createApp({ db, cookieSecure }: AppOptions): Express {
   app.post("/products", jsonBody, createCreateProductHandler(db));
   app.get("/products", createListProductsHandler(db));
   app.get("/products/:id", createGetProductHandler(db));
+  app.patch("/products/:id", jsonBody, createEditProductHandler(db));
   app.post(
     "/products/:id/receipts",
     jsonBody,
