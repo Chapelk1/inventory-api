@@ -1,6 +1,6 @@
 # Employee authentication
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Problem Statement
 
