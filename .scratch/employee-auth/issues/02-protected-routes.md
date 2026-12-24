@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: Register an Employee
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] `GET /me` with a valid Session returns 200 with only the current Employee's `id` and `email`.
 - [ ] A missing, unknown, expired or deleted Session returns 401 `UNAUTHENTICATED`.
