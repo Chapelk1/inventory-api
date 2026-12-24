@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (Record Receipts)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] `PATCH /products/:id` accepts any combination of `name`, `sku` and `unit`, and returns 200 with the updated Product.
 - [ ] Fields that are not sent keep their values, and the Stock never changes.
