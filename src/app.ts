@@ -7,6 +7,8 @@ import { ApiError } from "./api-error.ts";
 import { createAuthentication } from "./authenticate.ts";
 import type { Database } from "./db.ts";
 import { jsonBody } from "./json-body.ts";
+import { createLoginHandler } from "./login.ts";
+import { createLogoutHandler } from "./logout.ts";
 import { createRegisterHandler } from "./register.ts";
 
 export interface AppOptions {
@@ -47,12 +49,15 @@ export function createApp({ db, cookieSecure }: AppOptions): Express {
     res.json({ status: "ok" });
   });
   app.post("/register", jsonBody, createRegisterHandler(db, cookieSecure));
+  app.post("/login", jsonBody, createLoginHandler(db, cookieSecure));
 
   app.use(createAuthentication(db));
 
   app.get("/me", (_req, res) => {
     res.json(res.locals.employee);
   });
+
+  app.post("/logout", createLogoutHandler(db, cookieSecure));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, lte } from "drizzle-orm";
-import type { Request, Response } from "express";
+import type { CookieOptions, Request, Response } from "express";
 import type { Database } from "./db.ts";
 import { employees, sessions } from "./schema.ts";
 
@@ -14,14 +14,21 @@ export type CurrentEmployee = Pick<
 
 /**
  * Stores a new Session and returns its raw token, which is never stored.
+ * Deletes the Session that the same browser presented, because the new one
+ * replaces it in the cookie.
  * Also deletes all expired Sessions, so that they do not accumulate.
  */
 export function createSession(
   db: Pick<Database, "insert" | "delete">,
   employeeId: number,
+  presentedToken: string | undefined,
 ): string {
   const token = randomBytes(32).toString("base64url");
   const now = Date.now();
+
+  if (presentedToken !== undefined) {
+    deleteSession(db, presentedToken);
+  }
 
   db.delete(sessions)
     .where(lte(sessions.expiresAt, new Date(now)))
@@ -36,6 +43,15 @@ export function createSession(
     .run();
 
   return token;
+}
+
+export function deleteSession(
+  db: Pick<Database, "delete">,
+  token: string,
+): void {
+  db.delete(sessions)
+    .where(eq(sessions.tokenHash, hashToken(token)))
+    .run();
 }
 
 /** Returns the Employee of a valid Session. */
@@ -75,12 +91,17 @@ export function setSessionCookie(
   secure: boolean,
 ): void {
   res.cookie(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    path: "/",
-    secure,
+    ...cookieAttributes(secure),
     maxAge: SESSION_LIFETIME_MS,
   });
+}
+
+export function clearSessionCookie(res: Response, secure: boolean): void {
+  res.clearCookie(SESSION_COOKIE, cookieAttributes(secure));
+}
+
+function cookieAttributes(secure: boolean): CookieOptions {
+  return { httpOnly: true, sameSite: "lax", path: "/", secure };
 }
 
 function hashToken(token: string): string {

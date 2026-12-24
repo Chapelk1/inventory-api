@@ -10,8 +10,9 @@ import {
 declare global {
   namespace Express {
     interface Locals {
-      /** Set by the authentication check, so only protected handlers have it. */
+      // Set by the authentication check, so only protected handlers have them.
       employee: CurrentEmployee;
+      sessionToken: string;
     }
   }
 }
@@ -21,11 +22,12 @@ export function createAuthentication(db: Database): RequestHandler {
   return (req, res, next) => {
     const token = readSessionToken(req);
     const employee = token && findSessionEmployee(db, token);
-    if (!employee) {
+    if (!token || !employee) {
       throw new ApiError(401, "UNAUTHENTICATED", "A valid session is required");
     }
 
     res.locals.employee = employee;
+    res.locals.sessionToken = token;
     next();
   };
 }

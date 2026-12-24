@@ -1,9 +1,14 @@
 import type { RequestHandler } from "express";
 import { ApiError, validationError } from "./api-error.ts";
+import { type Credentials, parseCredentials } from "./credentials.ts";
 import type { Database } from "./db.ts";
 import { hashPassword } from "./password.ts";
 import { employees } from "./schema.ts";
-import { createSession, setSessionCookie } from "./session.ts";
+import {
+  createSession,
+  readSessionToken,
+  setSessionCookie,
+} from "./session.ts";
 
 const MIN_PASSWORD_LENGTH = 12;
 const MAX_PASSWORD_LENGTH = 128;
@@ -36,7 +41,9 @@ export function createRegisterHandler(
         );
       }
 
-      return { employee, token: createSession(tx, employee.id) };
+      const token = createSession(tx, employee.id, readSessionToken(req));
+
+      return { employee, token };
     });
 
     setSessionCookie(res, token, cookieSecure);
@@ -44,17 +51,9 @@ export function createRegisterHandler(
   };
 }
 
-function parseRegistration(body: unknown): { email: string; password: string } {
-  // The body is undefined when the request has none or it is not JSON.
-  const { email, password } = (body ?? {}) as Record<string, unknown>;
-  if (typeof email !== "string" || typeof password !== "string") {
-    throw validationError(
-      "email and password are required and must be strings",
-    );
-  }
-
-  const normalizedEmail = email.trim().toLowerCase();
-  if (!EMAIL_FORMAT.test(normalizedEmail)) {
+function parseRegistration(body: unknown): Credentials {
+  const { email, password } = parseCredentials(body);
+  if (!EMAIL_FORMAT.test(email)) {
     throw validationError("email must be a valid email address");
   }
 
@@ -69,5 +68,5 @@ function parseRegistration(body: unknown): { email: string; password: string } {
     );
   }
 
-  return { email: normalizedEmail, password };
+  return { email, password };
 }

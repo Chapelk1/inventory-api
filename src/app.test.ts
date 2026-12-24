@@ -47,6 +47,13 @@ async function register(
   return `session=${sessionToken(response)}`;
 }
 
+/** Logs in on a new device and returns the Cookie header of the Session. */
+async function logIn(app: Express): Promise<string> {
+  const response = await request(app).post("/login").send(credentials);
+
+  return `session=${sessionToken(response)}`;
+}
+
 const unauthenticated = {
   error: { code: "UNAUTHENTICATED", message: expect.any(String) },
 };
@@ -448,4 +455,252 @@ test("creating a Session deletes the expired Sessions and keeps the valid ones",
 
   const remaining = db.select().from(sessions).all();
   expect(remaining.map(({ employeeId }) => employeeId).sort()).toEqual([3, 4]);
+});
+
+test("POST /login returns the Employee and starts a Session", async () => {
+  const { app } = setUp();
+  await register(app);
+
+  const response = await request(app).post("/login").send(credentials);
+  const me = await request(app)
+    .get("/me")
+    .set("Cookie", `session=${sessionToken(response)}`);
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ id: 1, email: "ann@example.com" });
+  expect(me.status).toBe(200);
+  expect(me.body).toEqual({ id: 1, email: "ann@example.com" });
+});
+
+test("login sets a session cookie with the same attributes as registration", async () => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-01-01T00:00:00.000Z"),
+  });
+  const { app } = setUp();
+  await register(app);
+
+  const response = await request(app).post("/login").send(credentials);
+
+  const cookies = response.get("Set-Cookie") ?? [];
+  expect(cookies).toHaveLength(1);
+  const [value, ...attributes] = cookies[0].split("; ");
+  expect(value).toMatch(/^session=[\w-]{43}$/);
+  expect(attributes.sort()).toEqual([
+    "Expires=Thu, 08 Jan 2026 00:00:00 GMT",
+    "HttpOnly",
+    "Max-Age=604800",
+    "Path=/",
+    "SameSite=Lax",
+    "Secure",
+  ]);
+});
+
+test("login accepts the email in any letter case and with surrounding spaces", async () => {
+  const { app } = setUp();
+  await register(app);
+
+  const response = await request(app)
+    .post("/login")
+    .send({ ...credentials, email: "  ANN@Example.com " });
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ id: 1, email: "ann@example.com" });
+});
+
+test("an unknown email and a wrong password get identical responses", async () => {
+  const { app } = setUp();
+  await register(app);
+
+  const unknownEmail = await request(app)
+    .post("/login")
+    .send({ ...credentials, email: "bob@example.com" });
+  const wrongPassword = await request(app)
+    .post("/login")
+    .send({ ...credentials, password: "wrong horse battery" });
+
+  expect(unknownEmail.status).toBe(401);
+  expect(unknownEmail.body).toEqual({
+    error: { code: "INVALID_CREDENTIALS", message: expect.any(String) },
+  });
+  expect(unknownEmail.get("Set-Cookie")).toBeUndefined();
+  expect(wrongPassword.status).toBe(401);
+  expect(wrongPassword.text).toBe(unknownEmail.text);
+  const { date: _date, ...unknownEmailHeaders } = unknownEmail.headers;
+  const { date: _otherDate, ...wrongPasswordHeaders } = wrongPassword.headers;
+  expect(wrongPasswordHeaders).toEqual(unknownEmailHeaders);
+});
+
+test.each([
+  ["is empty", ""],
+  ["has 11 characters", "a".repeat(11)],
+  ["has 129 characters", "a".repeat(129)],
+  ["has an extra outer space", `${credentials.password} `],
+])(
+  "login with a password that %s is an invalid credential",
+  async (_description, password) => {
+    const { app } = setUp();
+    await register(app);
+
+    const response = await request(app)
+      .post("/login")
+      .send({ ...credentials, password });
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({
+      error: { code: "INVALID_CREDENTIALS", message: expect.any(String) },
+    });
+  },
+);
+
+test.each([
+  ["no email", JSON.stringify({ password: credentials.password })],
+  ["no password", JSON.stringify({ email: credentials.email })],
+  [
+    "an email that is not a string",
+    JSON.stringify({ ...credentials, email: 42 }),
+  ],
+  [
+    "a password that is not a string",
+    JSON.stringify({ ...credentials, password: 123456789012 }),
+  ],
+  ["malformed JSON", '{"email": "ann@example.com", "password": '],
+  ["no body", undefined],
+])("login with %s is a validation error", async (_description, body) => {
+  const { app } = setUp();
+  await register(app);
+
+  const response = await request(app).post("/login").type("json").send(body);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({
+    error: { code: "VALIDATION_ERROR", message: expect.any(String) },
+  });
+});
+
+test("an Employee can have several valid Sessions at once", async () => {
+  const { app } = setUp();
+  const first = await register(app);
+  const second = await logIn(app);
+
+  const responses = [
+    await request(app).get("/me").set("Cookie", first),
+    await request(app).get("/me").set("Cookie", second),
+  ];
+
+  expect(second).not.toBe(first);
+  expect(responses.map(({ status }) => status)).toEqual([200, 200]);
+});
+
+test.each([
+  ["login", "/login", credentials],
+  ["registration", "/register", { ...credentials, email: "bob@example.com" }],
+])(
+  "a successful %s replaces only the Session of the same browser",
+  async (_description, path, body) => {
+    const { app } = setUp();
+    const otherDevice = await register(app);
+    const previous = await logIn(app);
+
+    const response = await request(app)
+      .post(path)
+      .set("Cookie", previous)
+      .send(body);
+    const current = `session=${sessionToken(response)}`;
+    const responses = [
+      await request(app).get("/me").set("Cookie", previous),
+      await request(app).get("/me").set("Cookie", current),
+      await request(app).get("/me").set("Cookie", otherDevice),
+    ];
+
+    expect(responses.map(({ status }) => status)).toEqual([401, 200, 200]);
+  },
+);
+
+test.each([
+  [
+    "login with a wrong password",
+    "/login",
+    { ...credentials, password: "wrong horse battery" },
+    401,
+  ],
+  ["login without a password", "/login", { email: credentials.email }, 400],
+  ["registration with a taken email", "/register", credentials, 409],
+  [
+    "registration with a short password",
+    "/register",
+    { email: "bob@example.com", password: "short" },
+    400,
+  ],
+])(
+  "a failed %s keeps the current Session",
+  async (_description, path, body, status) => {
+    const { app } = setUp();
+    const cookie = await register(app);
+
+    const response = await request(app)
+      .post(path)
+      .set("Cookie", cookie)
+      .send(body);
+    const me = await request(app).get("/me").set("Cookie", cookie);
+
+    expect(response.status).toBe(status);
+    expect(response.get("Set-Cookie")).toBeUndefined();
+    expect(me.status).toBe(200);
+  },
+);
+
+test("POST /logout ends only the current Session", async () => {
+  const { app, db } = setUp();
+  const otherDevice = await register(app);
+  const current = await logIn(app);
+
+  const response = await request(app).post("/logout").set("Cookie", current);
+  const remaining = db.select().from(sessions).all();
+  const statuses = [];
+  for (const cookie of [current, otherDevice]) {
+    const me = await request(app).get("/me").set("Cookie", cookie);
+    statuses.push(me.status);
+  }
+
+  expect(response.status).toBe(204);
+  expect(response.text).toBe("");
+  expect(remaining).toHaveLength(1);
+  expect(statuses).toEqual([401, 200]);
+});
+
+test.each([
+  [true, ["HttpOnly", "Path=/", "SameSite=Lax", "Secure"]],
+  [false, ["HttpOnly", "Path=/", "SameSite=Lax"]],
+])(
+  "logout clears the cookie with its attributes when Secure is %s",
+  async (cookieSecure, expected) => {
+    const { app } = setUp({ cookieSecure });
+    const cookie = await register(app);
+
+    const response = await request(app).post("/logout").set("Cookie", cookie);
+
+    const cookies = response.get("Set-Cookie") ?? [];
+    expect(cookies).toHaveLength(1);
+    const [value, ...attributes] = cookies[0].split("; ");
+    expect(value).toBe("session=");
+    expect(attributes.sort()).toEqual([
+      "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+      ...expected,
+    ]);
+  },
+);
+
+test.each([
+  ["no cookie", undefined],
+  ["an unknown Session", "session=unknown"],
+])("logout with %s is unauthenticated", async (_description, cookie) => {
+  const { app } = setUp();
+
+  const response = await request(app)
+    .post("/logout")
+    .set(cookie === undefined ? {} : { Cookie: cookie });
+
+  expect(response.status).toBe(401);
+  expect(response.body).toEqual(unauthenticated);
 });
