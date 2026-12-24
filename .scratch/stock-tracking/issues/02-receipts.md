@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Create and view Products)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] `POST /products/:id/receipts` returns 201 with the Movement: `id`, `productId`, `type`, `quantity`, `note`, `recordedAt` and `recordedBy` with the `id` and `email` of the Employee.
 - [ ] The Stock in `GET /products` and `GET /products/:id` grows by the quantity.
