@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 Protecting routes, removing expired Sessions and replacing the browser's previous Session are left to later tickets.
 
