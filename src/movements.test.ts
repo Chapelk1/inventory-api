@@ -579,3 +579,180 @@ test.each([[""], ["session=unknown"]])(
     expect(db.select().from(movements).all()).toHaveLength(1);
   },
 );
+
+function readHistory(
+  app: Express,
+  cookie: string,
+  query = "",
+  { productId = "1" } = {},
+) {
+  return request(app)
+    .get(`/products/${productId}/movements${query}`)
+    .set("Cookie", cookie);
+}
+
+test("GET /products/:id/movements returns the Movements of the Product as they were recorded, newest first", async () => {
+  const { app, cookie } = await setUpWithProduct();
+  await createProduct(app, cookie, { ...hammer, sku: "HAM-2" });
+  const otherCookie = await register(app, "bob@example.com");
+  const receipt = await recordReceipt(app, cookie, { quantity: 5, note: "a" });
+  await recordReceipt(
+    app,
+    cookie,
+    { quantity: 9 },
+    { key: "key-3", productId: "2" },
+  );
+  const withdrawal = await recordWithdrawal(app, otherCookie, { quantity: 2 });
+
+  const response = await readHistory(app, cookie);
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({
+    movements: [withdrawal.body, receipt.body],
+    nextBefore: null,
+  });
+  expect(
+    response.body.movements.map(
+      ({ recordedBy }: { recordedBy: object }) => recordedBy,
+    ),
+  ).toEqual([
+    { id: 2, email: "bob@example.com" },
+    { id: 1, email: "ann@example.com" },
+  ]);
+});
+
+/** The Product has Receipts with the ids from 1 to count. */
+async function setUpWithHistory(count: number) {
+  const { app, cookie } = await setUpWithProduct();
+  for (let id = 1; id <= count; id++) {
+    await recordReceipt(app, cookie, { quantity: 1 }, { key: `receipt-${id}` });
+  }
+
+  return { app, cookie };
+}
+
+function idsOf(response: request.Response): number[] {
+  return response.body.movements.map(({ id }: { id: number }) => id);
+}
+
+test("a Movement recorded while the pages are read does not shift the later pages", async () => {
+  const { app, cookie } = await setUpWithHistory(5);
+
+  const first = await readHistory(app, cookie, "?limit=2");
+  await recordWithdrawal(app, cookie, { quantity: 1 });
+  const second = await readHistory(
+    app,
+    cookie,
+    `?limit=2&before=${first.body.nextBefore}`,
+  );
+  const third = await readHistory(
+    app,
+    cookie,
+    `?limit=2&before=${second.body.nextBefore}`,
+  );
+
+  expect([first, second, third].map(idsOf)).toEqual([[5, 4], [3, 2], [1]]);
+  expect(third.body.nextBefore).toBeNull();
+});
+
+test("nextBefore is null on a last page that is full", async () => {
+  const { app, cookie } = await setUpWithHistory(4);
+
+  const first = await readHistory(app, cookie, "?limit=2");
+  const last = await readHistory(
+    app,
+    cookie,
+    `?limit=2&before=${first.body.nextBefore}`,
+  );
+
+  expect(first.body.nextBefore).not.toBeNull();
+  expect(idsOf(last)).toEqual([2, 1]);
+  expect(last.body.nextBefore).toBeNull();
+});
+
+test.each([
+  ["no limit", "", 50],
+  ["a limit of 1", "?limit=1", 1],
+  ["a limit of 100", "?limit=100", 100],
+])("a page with %s has the right size", async (_description, query, size) => {
+  const { app, cookie } = await setUpWithHistory(101);
+
+  const response = await readHistory(app, cookie, query);
+
+  expect(response.status).toBe(200);
+  expect(response.body.movements).toHaveLength(size);
+  expect(response.body.nextBefore).not.toBeNull();
+});
+
+test.each([
+  ["1", []],
+  ["2", [1]],
+  ["100000000000000000000", [2, 1]],
+])("before=%s returns only smaller ids", async (before, ids) => {
+  const { app, cookie } = await setUpWithHistory(2);
+
+  const response = await readHistory(app, cookie, `?before=${before}`);
+
+  expect(response.status).toBe(200);
+  expect(idsOf(response)).toEqual(ids);
+  expect(response.body.nextBefore).toBeNull();
+});
+
+test.each([
+  ["limit=0"],
+  ["limit=101"],
+  ["limit=-1"],
+  ["limit=1.5"],
+  ["limit=1e1"],
+  ["limit=abc"],
+  ["limit="],
+  ["limit=1&limit=2"],
+  ["before=0"],
+  ["before=-1"],
+  ["before=1.5"],
+  ["before=abc"],
+  ["before="],
+  ["before=1&before=2"],
+])("a history with the query %s is rejected", async (query) => {
+  const { app, cookie } = await setUpWithStock();
+
+  const response = await readHistory(app, cookie, `?${query}`);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual(validationError);
+});
+
+test("a Product without Movements has an empty history", async () => {
+  const { app, cookie } = await setUpWithProduct();
+
+  const response = await readHistory(app, cookie);
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ movements: [], nextBefore: null });
+});
+
+test.each([["2"], ["0"], ["abc"], ["%ZZ"]])(
+  "the history of the unknown Product %s is not found",
+  async (productId) => {
+    const { app, cookie } = await setUpWithStock();
+
+    const response = await readHistory(app, cookie, "", { productId });
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({
+      error: { code: "PRODUCT_NOT_FOUND", message: expect.any(String) },
+    });
+  },
+);
+
+test.each([[""], ["session=unknown"]])(
+  "a history read with the Cookie header '%s' is unauthenticated",
+  async (invalidCookie) => {
+    const { app } = await setUpWithStock();
+
+    const response = await readHistory(app, invalidCookie);
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual(unauthenticated);
+  },
+);

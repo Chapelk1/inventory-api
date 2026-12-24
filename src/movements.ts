@@ -1,15 +1,23 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, lt } from "drizzle-orm";
 import type { RequestHandler } from "express";
 import { ApiError, validationError } from "./api-error.ts";
 import type { Database } from "./db.ts";
 import { parseProductId, productNotFound } from "./products.ts";
-import { type MOVEMENT_TYPES, movements, products } from "./schema.ts";
+import {
+  employees,
+  type MOVEMENT_TYPES,
+  movements,
+  products,
+} from "./schema.ts";
+import type { CurrentEmployee } from "./session.ts";
 
 type MovementType = (typeof MOVEMENT_TYPES)[number];
 
 const MAX_QUANTITY = 1_000_000;
 const MAX_NOTE_LENGTH = 500;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
 
 export function createRecordMovementHandler(
   db: Database,
@@ -88,16 +96,108 @@ export function createRecordMovementHandler(
         .get();
     });
 
-    res.status(201).json({
-      id: movement.id,
-      productId: movement.productId,
-      type: movement.type,
-      quantity: movement.quantity,
-      note: movement.note,
-      recordedAt: movement.recordedAt,
-      recordedBy: { id: employeeId, email },
+    res
+      .status(201)
+      .json(toMovementResponse(movement, { id: employeeId, email }));
+  };
+}
+
+export function createListMovementsHandler(
+  db: Database,
+): RequestHandler<{ id: string }> {
+  return (req, res) => {
+    const productId = parseProductId(req.params.id);
+    const limit = parseLimit(req.query.limit);
+    const before = parseBefore(req.query.before);
+
+    const product = db
+      .select({ id: products.id })
+      .from(products)
+      .where(eq(products.id, productId))
+      .get();
+    if (!product) {
+      throw productNotFound();
+    }
+
+    // One Movement more than the page shows whether there is a next page.
+    const found = db
+      .select({
+        movement: movements,
+        author: { id: employees.id, email: employees.email },
+      })
+      .from(movements)
+      .innerJoin(employees, eq(employees.id, movements.employeeId))
+      .where(
+        and(
+          eq(movements.productId, productId),
+          before === undefined ? undefined : lt(movements.id, before),
+        ),
+      )
+      .orderBy(desc(movements.id))
+      .limit(limit + 1)
+      .all();
+    const page = found.slice(0, limit);
+
+    res.json({
+      movements: page.map(({ movement, author }) =>
+        toMovementResponse(movement, author),
+      ),
+      nextBefore: found.length > limit ? page[limit - 1].movement.id : null,
     });
   };
+}
+
+/** Builds the Movement that the API returns. */
+function toMovementResponse(
+  movement: typeof movements.$inferSelect,
+  author: CurrentEmployee,
+) {
+  return {
+    id: movement.id,
+    productId: movement.productId,
+    type: movement.type,
+    quantity: movement.quantity,
+    note: movement.note,
+    recordedAt: movement.recordedAt,
+    recordedBy: { id: author.id, email: author.email },
+  };
+}
+
+function parseLimit(value: unknown): number {
+  if (value === undefined) {
+    return DEFAULT_PAGE_SIZE;
+  }
+
+  const limit = parsePositiveInteger(value);
+  if (limit === undefined || limit > MAX_PAGE_SIZE) {
+    throw validationError(
+      `limit must be an integer from 1 to ${MAX_PAGE_SIZE}`,
+    );
+  }
+
+  return limit;
+}
+
+function parseBefore(value: unknown): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  const before = parsePositiveInteger(value);
+  if (before === undefined) {
+    throw validationError("before must be a positive integer");
+  }
+
+  return before;
+}
+
+/** Reads a query parameter. It is not a string when the query repeats it. */
+function parsePositiveInteger(value: unknown): number | undefined {
+  if (typeof value !== "string" || !/^\d+$/.test(value)) {
+    return undefined;
+  }
+
+  return Number(value) || undefined;
 }
 
 function parseIdempotencyKey(header: string | undefined): string {

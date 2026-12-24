@@ -9,7 +9,10 @@ import type { Database } from "./db.ts";
 import { jsonBody } from "./json-body.ts";
 import { createLoginHandler } from "./login.ts";
 import { createLogoutHandler } from "./logout.ts";
-import { createRecordMovementHandler } from "./movements.ts";
+import {
+  createListMovementsHandler,
+  createRecordMovementHandler,
+} from "./movements.ts";
 import {
   createCreateProductHandler,
   createGetProductHandler,
@@ -79,6 +82,7 @@ export function createApp({ db, cookieSecure }: AppOptions): Express {
     jsonBody,
     createRecordMovementHandler(db, "withdrawal"),
   );
+  app.get("/products/:id/movements", createListMovementsHandler(db));
   app.use("/products", undecodableProductIdHandler);
 
   app.use(notFoundHandler);
