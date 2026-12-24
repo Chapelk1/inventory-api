@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (Record Receipts)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] `POST /products/:id/withdrawals` returns 201 with the Movement, and the Stock falls by the quantity.
 - [ ] A Withdrawal of the whole Stock succeeds and leaves zero.
