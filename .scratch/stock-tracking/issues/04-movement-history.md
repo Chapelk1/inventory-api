@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (Record Receipts)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] `GET /products/:id/movements` returns `movements`, sorted by descending id, and `nextBefore`.
 - [ ] Each Movement has the same fields as in the response to recording it, and Movements of different Employees show their own authors.
