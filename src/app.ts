@@ -9,6 +9,12 @@ import type { Database } from "./db.ts";
 import { jsonBody } from "./json-body.ts";
 import { createLoginHandler } from "./login.ts";
 import { createLogoutHandler } from "./logout.ts";
+import {
+  createCreateProductHandler,
+  createGetProductHandler,
+  createListProductsHandler,
+  undecodableProductIdHandler,
+} from "./products.ts";
 import { createRegisterHandler } from "./register.ts";
 
 export interface AppOptions {
@@ -58,6 +64,11 @@ export function createApp({ db, cookieSecure }: AppOptions): Express {
   });
 
   app.post("/logout", createLogoutHandler(db, cookieSecure));
+
+  app.post("/products", jsonBody, createCreateProductHandler(db));
+  app.get("/products", createListProductsHandler(db));
+  app.get("/products/:id", createGetProductHandler(db));
+  app.use("/products", undecodableProductIdHandler);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

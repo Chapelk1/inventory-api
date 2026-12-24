@@ -2,50 +2,21 @@ import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import express, { type Express } from "express";
 import request from "supertest";
-import { afterEach, expect, onTestFinished, test, vi } from "vitest";
-import { createApp, errorHandler } from "./app.ts";
-import { openDatabase } from "./db.ts";
+import { afterEach, expect, test, vi } from "vitest";
+import { errorHandler } from "./app.ts";
 import { employees, sessions } from "./schema.ts";
-
-const credentials = {
-  email: "ann@example.com",
-  password: "correct horse battery",
-};
+import {
+  credentials,
+  register,
+  sessionToken,
+  setUp,
+  unauthenticated,
+} from "./test-helpers.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-
-function setUp({ cookieSecure = true } = {}) {
-  const db = openDatabase(":memory:");
-  onTestFinished(() => {
-    db.$client.close();
-  });
-
-  return { app: createApp({ db, cookieSecure }), db };
-}
-
-function sessionToken(response: request.Response): string {
-  const match = /^session=([^;]+)/.exec(response.get("Set-Cookie")?.[0] ?? "");
-  if (!match) {
-    throw new Error("The response does not set a session cookie");
-  }
-
-  return match[1];
-}
-
-/** Registers an Employee and returns the Cookie header of their Session. */
-async function register(
-  app: Express,
-  email = credentials.email,
-): Promise<string> {
-  const response = await request(app)
-    .post("/register")
-    .send({ ...credentials, email });
-
-  return `session=${sessionToken(response)}`;
-}
 
 /** Logs in on a new device and returns the Cookie header of the Session. */
 async function logIn(app: Express): Promise<string> {
@@ -53,10 +24,6 @@ async function logIn(app: Express): Promise<string> {
 
   return `session=${sessionToken(response)}`;
 }
-
-const unauthenticated = {
-  error: { code: "UNAUTHENTICATED", message: expect.any(String) },
-};
 
 test("GET /health reports that the server is running", async () => {
   const { app } = setUp();
