@@ -36,6 +36,27 @@ function recordReceipt(
     .send(body);
 }
 
+function recordWithdrawal(
+  app: Express,
+  cookie: string,
+  body?: object,
+  { key = "key-2", productId = "1" } = {},
+) {
+  return request(app)
+    .post(`/products/${productId}/withdrawals`)
+    .set("Cookie", cookie)
+    .set("Idempotency-Key", key)
+    .send(body);
+}
+
+/** The Product has a Stock of 5 from a Receipt recorded with the key "key-1". */
+async function setUpWithStock() {
+  const { app, db, cookie } = await setUpWithProduct();
+  await recordReceipt(app, cookie, { quantity: 5 });
+
+  return { app, db, cookie };
+}
+
 async function stockOf(app: Express, cookie: string, productId = 1) {
   const one = await request(app)
     .get(`/products/${productId}`)
@@ -361,5 +382,200 @@ test.each([
 
     expect(() => insert(values)).toThrow(constraint);
     expect(() => insert("'receipt', 1")).not.toThrow();
+  },
+);
+
+test("POST /products/:id/withdrawals returns the Movement and the Stock falls", async () => {
+  const { app, cookie } = await setUpWithStock();
+  const otherCookie = await register(app, "bob@example.com");
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-24T10:00:00.000Z"),
+  });
+
+  const response = await recordWithdrawal(app, otherCookie, {
+    quantity: 2,
+    note: "  Пошкоджено ",
+  });
+
+  expect(response.status).toBe(201);
+  expect(response.body).toEqual({
+    id: 2,
+    productId: 1,
+    type: "withdrawal",
+    quantity: 2,
+    note: "Пошкоджено",
+    recordedAt: "2026-12-24T10:00:00.000Z",
+    recordedBy: { id: 2, email: "bob@example.com" },
+  });
+  expect(await stockOf(app, cookie)).toBe(3);
+});
+
+test("a Withdrawal of the whole Stock leaves zero", async () => {
+  const { app, cookie } = await setUpWithStock();
+
+  const response = await recordWithdrawal(app, cookie, { quantity: 5 });
+
+  expect(response.status).toBe(201);
+  expect(await stockOf(app, cookie)).toBe(0);
+});
+
+test("a Withdrawal larger than the Stock is rejected with the available quantity", async () => {
+  const { app, db, cookie } = await setUpWithStock();
+
+  const response = await recordWithdrawal(app, cookie, { quantity: 6 });
+
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({
+    error: {
+      code: "INSUFFICIENT_STOCK",
+      message: expect.stringMatching(/\b5\b/),
+    },
+  });
+  expect(await stockOf(app, cookie)).toBe(5);
+  expect(db.select().from(movements).all()).toHaveLength(1);
+});
+
+test("of simultaneous Withdrawals only those that fit in the Stock succeed", async () => {
+  const { app, db, cookie } = await setUpWithStock();
+
+  const responses = await Promise.all(
+    ["a", "b", "c", "d"].map((key) =>
+      recordWithdrawal(app, cookie, { quantity: 2 }, { key }),
+    ),
+  );
+
+  const statuses = responses.map(({ status }) => status);
+  expect(statuses.sort()).toEqual([201, 201, 409, 409]);
+  expect(await stockOf(app, cookie)).toBe(1);
+  expect(db.select().from(movements).all()).toHaveLength(3);
+});
+
+test("a repeated Withdrawal that emptied the Stock returns the original Movement", async () => {
+  const { app, db, cookie } = await setUpWithStock();
+  const first = await recordWithdrawal(app, cookie, { quantity: 5 });
+
+  const second = await recordWithdrawal(app, cookie, { quantity: 5 });
+
+  expect(first.status).toBe(201);
+  expect(second.status).toBe(201);
+  expect(second.body).toEqual(first.body);
+  expect(await stockOf(app, cookie)).toBe(0);
+  expect(db.select().from(movements).all()).toHaveLength(2);
+});
+
+test("a key used for a Receipt is a conflict in a Withdrawal of the same quantity", async () => {
+  const { app, db, cookie } = await setUpWithStock();
+
+  const response = await recordWithdrawal(
+    app,
+    cookie,
+    { quantity: 5 },
+    { key: "key-1" },
+  );
+
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({
+    error: { code: "IDEMPOTENCY_KEY_REUSED", message: expect.any(String) },
+  });
+  expect(await stockOf(app, cookie)).toBe(5);
+  expect(db.select().from(movements).all()).toHaveLength(1);
+});
+
+test("a Withdrawal rejected for insufficient Stock succeeds with the same key after a Receipt", async () => {
+  const { app, cookie } = await setUpWithStock();
+  const rejected = await recordWithdrawal(app, cookie, { quantity: 6 });
+  await recordReceipt(app, cookie, { quantity: 1 }, { key: "key-3" });
+
+  const response = await recordWithdrawal(app, cookie, { quantity: 6 });
+
+  expect(rejected.status).toBe(409);
+  expect(response.status).toBe(201);
+  expect(await stockOf(app, cookie)).toBe(0);
+});
+
+test("the stored Stock equals the Receipts minus the Withdrawals", async () => {
+  const { app, db, cookie } = await setUpWithStock();
+  await recordWithdrawal(app, cookie, { quantity: 3 }, { key: "a" });
+  await recordWithdrawal(app, cookie, { quantity: 9 }, { key: "b" });
+  await recordReceipt(app, cookie, { quantity: 10 }, { key: "c" });
+  await recordWithdrawal(app, cookie, { quantity: 4 }, { key: "d" });
+
+  expect(await stockOf(app, cookie)).toBe(8);
+  const recorded = db.select().from(movements).all();
+  expect(recorded.map(({ type, quantity }) => [type, quantity])).toEqual([
+    ["receipt", 5],
+    ["withdrawal", 3],
+    ["receipt", 10],
+    ["withdrawal", 4],
+  ]);
+});
+
+test.each([
+  ["a quantity of 0", { quantity: 0 }],
+  ["a negative quantity", { quantity: -1 }],
+  ["a quantity of 1,000,001", { quantity: 1_000_001 }],
+  ["a quantity in a string", { quantity: "1" }],
+  ["a note of 501 characters", { quantity: 1, note: "a".repeat(501) }],
+  ["no body", undefined],
+])("a Withdrawal with %s is rejected", async (_description, body) => {
+  const { app, db, cookie } = await setUpWithStock();
+
+  const response = await recordWithdrawal(app, cookie, body);
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual(validationError);
+  expect(await stockOf(app, cookie)).toBe(5);
+  expect(db.select().from(movements).all()).toHaveLength(1);
+});
+
+test("a Withdrawal without an idempotency key is rejected", async () => {
+  const { app, db, cookie } = await setUpWithStock();
+
+  const response = await request(app)
+    .post("/products/1/withdrawals")
+    .set("Cookie", cookie)
+    .send({ quantity: 1 });
+
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual(validationError);
+  expect(await stockOf(app, cookie)).toBe(5);
+  expect(db.select().from(movements).all()).toHaveLength(1);
+});
+
+test.each([["2"], ["0"], ["abc"], ["%ZZ"]])(
+  "a Withdrawal of the unknown Product %s is not found",
+  async (productId) => {
+    const { app, db, cookie } = await setUpWithStock();
+
+    const response = await recordWithdrawal(
+      app,
+      cookie,
+      { quantity: 1 },
+      { productId },
+    );
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({
+      error: { code: "PRODUCT_NOT_FOUND", message: expect.any(String) },
+    });
+    expect(await stockOf(app, cookie)).toBe(5);
+    expect(db.select().from(movements).all()).toHaveLength(1);
+  },
+);
+
+test.each([[""], ["session=unknown"]])(
+  "a Withdrawal with the Cookie header '%s' is unauthenticated",
+  async (invalidCookie) => {
+    const { app, db, cookie } = await setUpWithStock();
+
+    const response = await recordWithdrawal(app, invalidCookie, {
+      quantity: 1,
+    });
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual(unauthenticated);
+    expect(await stockOf(app, cookie)).toBe(5);
+    expect(db.select().from(movements).all()).toHaveLength(1);
   },
 );

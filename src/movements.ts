@@ -1,16 +1,19 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { RequestHandler } from "express";
 import { ApiError, validationError } from "./api-error.ts";
 import type { Database } from "./db.ts";
 import { parseProductId, productNotFound } from "./products.ts";
-import { movements, products } from "./schema.ts";
+import { type MOVEMENT_TYPES, movements, products } from "./schema.ts";
+
+type MovementType = (typeof MOVEMENT_TYPES)[number];
 
 const MAX_QUANTITY = 1_000_000;
 const MAX_NOTE_LENGTH = 500;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
 
-export function createRecordReceiptHandler(
+export function createRecordMovementHandler(
   db: Database,
+  type: MovementType,
 ): RequestHandler<{ id: string }> {
   return (req, res) => {
     const productId = parseProductId(req.params.id);
@@ -19,8 +22,8 @@ export function createRecordReceiptHandler(
     const { id: employeeId, email } = res.locals.employee;
 
     const movement = db.transaction((tx) => {
-      // The transaction is synchronous, so no other request can use the key
-      // between this check and the insert.
+      // The transaction is synchronous, so no other request can use the key or
+      // change the Stock between these checks and the writes.
       const recorded = tx
         .select()
         .from(movements)
@@ -34,7 +37,7 @@ export function createRecordReceiptHandler(
       if (recorded) {
         if (
           recorded.productId !== productId ||
-          recorded.type !== "receipt" ||
+          recorded.type !== type ||
           recorded.quantity !== quantity ||
           recorded.note !== note
         ) {
@@ -48,21 +51,34 @@ export function createRecordReceiptHandler(
         return recorded;
       }
 
-      const { changes } = tx
-        .update(products)
-        .set({ stock: sql`${products.stock} + ${quantity}` })
+      const product = tx
+        .select({ stock: products.stock })
+        .from(products)
         .where(eq(products.id, productId))
-        .run();
-      if (changes === 0) {
+        .get();
+      if (!product) {
         throw productNotFound();
       }
+      if (type === "withdrawal" && quantity > product.stock) {
+        throw new ApiError(
+          409,
+          "INSUFFICIENT_STOCK",
+          `The withdrawal is larger than the stock, available quantity: ${product.stock}`,
+        );
+      }
+
+      const change = type === "receipt" ? quantity : -quantity;
+      tx.update(products)
+        .set({ stock: product.stock + change })
+        .where(eq(products.id, productId))
+        .run();
 
       return tx
         .insert(movements)
         .values({
           productId,
           employeeId,
-          type: "receipt",
+          type,
           quantity,
           note,
           idempotencyKey,
