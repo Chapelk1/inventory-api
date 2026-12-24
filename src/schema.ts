@@ -1,7 +1,15 @@
 import { sql } from "drizzle-orm";
-import { check, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import {
+  check,
+  index,
+  integer,
+  sqliteTable,
+  text,
+  unique,
+} from "drizzle-orm/sqlite-core";
 
 export const UNITS = ["pcs", "pack", "box", "pair"] as const;
+export const MOVEMENT_TYPES = ["receipt", "withdrawal"] as const;
 
 export const employees = sqliteTable("employees", {
   // AUTOINCREMENT keeps SQLite from reusing the id of a deleted Employee.
@@ -34,10 +42,44 @@ export const products = sqliteTable(
   },
   (table) => [
     check("products_stock_not_negative", sql`${table.stock} >= 0`),
+    check("products_unit_known", sql`${table.unit} in ${inlineList(UNITS)}`),
+  ],
+);
+
+export const movements = sqliteTable(
+  "movements",
+  {
+    // AUTOINCREMENT keeps SQLite from ever reusing the id of a Movement.
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Neither key cascades: every Movement must keep its Product and its author.
+    productId: integer("product_id")
+      .notNull()
+      .references(() => products.id),
+    employeeId: integer("employee_id")
+      .notNull()
+      .references(() => employees.id),
+    type: text("type", { enum: MOVEMENT_TYPES }).notNull(),
+    quantity: integer("quantity").notNull(),
+    note: text("note"),
+    idempotencyKey: text("idempotency_key").notNull(),
+    recordedAt: integer("recorded_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    unique("movements_employee_idempotency_key_unique").on(
+      table.employeeId,
+      table.idempotencyKey,
+    ),
+    // Serves the history of one Product by descending id.
+    index("movements_product_id_id_index").on(table.productId, table.id),
+    check("movements_quantity_positive", sql`${table.quantity} > 0`),
     check(
-      "products_unit_known",
-      // A check constraint cannot have bound parameters, so the values are inlined.
-      sql`${table.unit} in (${sql.raw(UNITS.map((unit) => `'${unit}'`).join(", "))})`,
+      "movements_type_known",
+      sql`${table.type} in ${inlineList(MOVEMENT_TYPES)}`,
     ),
   ],
 );
+
+/** Inlines the values, because a check constraint cannot have bound parameters. */
+function inlineList(values: readonly string[]) {
+  return sql.raw(`(${values.map((value) => `'${value}'`).join(", ")})`);
+}

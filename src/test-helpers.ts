@@ -42,3 +42,19 @@ export async function register(
 export const unauthenticated = {
   error: { code: "UNAUTHENTICATED", message: expect.any(String) },
 };
+
+export const hammer = { name: "Молоток", sku: "HAM-1", unit: "pcs" };
+
+export const validationError = {
+  error: { code: "VALIDATION_ERROR", message: expect.any(String) },
+};
+
+export async function setUpWithSession() {
+  const { app, db } = setUp();
+
+  return { app, db, cookie: await register(app) };
+}
+
+export function createProduct(app: Express, cookie: string, body?: object) {
+  return request(app).post("/products").set("Cookie", cookie).send(body);
+}

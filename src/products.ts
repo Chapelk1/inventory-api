@@ -78,7 +78,7 @@ export const undecodableProductIdHandler: ErrorRequestHandler = (
   next(error instanceof URIError ? productNotFound() : error);
 };
 
-function parseProductId(value: string): number {
+export function parseProductId(value: string): number {
   const id = Number(value);
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(id) || id < 1) {
     throw productNotFound();
@@ -87,7 +87,7 @@ function parseProductId(value: string): number {
   return id;
 }
 
-function productNotFound(): ApiError {
+export function productNotFound(): ApiError {
   return new ApiError(404, "PRODUCT_NOT_FOUND", "Product not found");
 }
 

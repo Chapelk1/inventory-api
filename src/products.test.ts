@@ -1,24 +1,14 @@
-import type { Express } from "express";
 import request from "supertest";
 import { expect, test } from "vitest";
 import { products } from "./schema.ts";
-import { register, setUp, unauthenticated } from "./test-helpers.ts";
-
-const hammer = { name: "Молоток", sku: "HAM-1", unit: "pcs" };
-
-const validationError = {
-  error: { code: "VALIDATION_ERROR", message: expect.any(String) },
-};
-
-async function setUpWithSession() {
-  const { app, db } = setUp();
-
-  return { app, db, cookie: await register(app) };
-}
-
-function createProduct(app: Express, cookie: string, body?: object) {
-  return request(app).post("/products").set("Cookie", cookie).send(body);
-}
+import {
+  createProduct,
+  hammer,
+  setUp,
+  setUpWithSession,
+  unauthenticated,
+  validationError,
+} from "./test-helpers.ts";
 
 test("POST /products returns the new Product with a Stock of zero", async () => {
   const { app, cookie } = await setUpWithSession();
