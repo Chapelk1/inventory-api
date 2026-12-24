@@ -1,6 +1,7 @@
 export interface Config {
   port: number;
   databasePath: string;
+  cookieSecure: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -9,6 +10,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   return {
     port: parsePort(env.PORT || "3000"),
     databasePath: env.DATABASE_PATH || "data/inventory.db",
+    cookieSecure: parseCookieSecure(env.COOKIE_SECURE || "true"),
   };
 }
 
@@ -22,4 +24,12 @@ function parsePort(value: string): number {
   }
 
   return port;
+}
+
+function parseCookieSecure(value: string): boolean {
+  if (value !== "true" && value !== "false") {
+    throw new Error(`COOKIE_SECURE must be true or false, received "${value}"`);
+  }
+
+  return value === "true";
 }
